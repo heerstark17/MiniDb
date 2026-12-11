@@ -1,0 +1,15 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "MiniDB Serialization Tests",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/serialization_test",
+            "cwd": "${workspaceFolder}",
+            "MIMode": "gdb",
+            "miDebuggerPath": "/usr/bin/gdb",
+            "preLaunchTask": "Build MiniDB Serialization Tests"
+        }
+    ]
+}

@@ -1,0 +1,36 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build MiniDB Serialization Tests",
+            "type": "process",
+            "command": "/usr/bin/g++",
+            "args": [
+                "-std=c++20",
+                "-Wall",
+                "-Wextra",
+                "-g",
+                "-I",
+                "${workspaceFolder}/include",
+                "${workspaceFolder}/src/common/serialization.cpp",
+                "${workspaceFolder}/tests/serialization_test.cpp",
+                "-o",
+                "${workspaceFolder}/serialization_test"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": [
+                "$gcc"
+            ]
+        },
+        {
+            "label": "Run MiniDB Serialization Tests",
+            "type": "process",
+            "command": "${workspaceFolder}/serialization_test",
+            "dependsOn": "Build MiniDB Serialization Tests",
+            "problemMatcher": []
+        }
+    ]
+}
