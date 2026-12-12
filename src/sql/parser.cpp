@@ -257,6 +257,9 @@ private:
     }
 
     Statement body() {
+        if (accept("BEGIN")) return TransactionCommand::Begin;
+        if (accept("COMMIT")) return TransactionCommand::Commit;
+        if (accept("ROLLBACK")) return TransactionCommand::Rollback;
         if (accept("CREATE")) return create();
         if (accept("INSERT")) return insert();
         if (accept("SELECT")) return select();
@@ -267,7 +270,7 @@ private:
             expect("WHERE");
             return Delete{std::move(table), predicate()};
         }
-        fail(current_.offset, "expected CREATE, INSERT, SELECT, UPDATE, or DELETE");
+        fail(current_.offset, "expected a SQL statement or transaction command");
     }
 
     Lexer lexer_;

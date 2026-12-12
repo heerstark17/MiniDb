@@ -1,5 +1,4 @@
-#include "sql/executor.hpp"
-#include "storage/buffer_pool_manager.hpp"
+#include "sql/session.hpp"
 
 #include <charconv>
 #include <cstdlib>
@@ -65,7 +64,7 @@ void printResult(const Result& result) {
     }
 }
 
-bool run(Catalog& catalog) {
+bool run(Session& session) {
     const bool interactive = ::isatty(STDIN_FILENO) != 0;
     bool success = true;
     std::string line;
@@ -81,9 +80,10 @@ bool run(Catalog& catalog) {
         const auto input = std::string_view(line).substr(start, end - start + 1);
         if (input == ".exit") break;
         try {
-            printResult(execute(catalog, parse(input)));
+            printResult(session.execute(input));
         } catch (const std::exception& error) {
             std::cerr << "Line " << lineNumber << ": " << error.what() << '\n';
+            if (session.requiresRecovery()) return false;
             success = false;
         }
     }
@@ -99,14 +99,9 @@ int main(int argc, char** argv) {
     }
     try {
         const auto frames = argc == 3 ? parseFrames(argv[2]) : 64;
-        DiskManager disk(argv[1]);
-        BufferPoolManager pool(disk, frames);
-        // This CLI creates the catalog first, so the root of its files is page zero.
-        auto catalog = disk.getPageCount() == 0 ? Catalog::create(pool) : Catalog::open(pool, 0);
+        Session session(argv[1], frames);
         std::cout << std::setprecision(std::numeric_limits<float>::max_digits10);
-        const bool success = run(catalog);
-        pool.flushAll();
-        disk.sync();
+        const bool success = run(session);
         if (std::cin.bad() || !std::cout) throw std::runtime_error("Terminal or stream I/O failed");
         return success ? EXIT_SUCCESS : EXIT_FAILURE;
     } catch (const std::exception& error) {

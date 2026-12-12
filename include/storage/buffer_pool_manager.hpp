@@ -14,7 +14,9 @@
 namespace minidb {
 
 class BufferPoolManager;
+class TransactionPages;
 class WritePageGuard;
+struct WalTransaction;
 
 // Returned spans are valid for the lifetime of the pin. The pool must outlive
 // its guards. A moved-from guard owns no pin and rejects access.
@@ -56,7 +58,7 @@ private:
     ReadPageGuard pin_;
 };
 
-// Single-threaded cache for one DiskManager, which must outlive the pool.
+// Single-threaded cache. The disk or transaction staging area must outlive it.
 class BufferPoolManager {
 public:
     struct Stats {
@@ -69,6 +71,7 @@ public:
     };
 
     BufferPoolManager(DiskManager& disk, std::size_t capacity);
+    BufferPoolManager(TransactionPages& transaction, std::size_t capacity);
     BufferPoolManager(const BufferPoolManager&) = delete;
     BufferPoolManager& operator=(const BufferPoolManager&) = delete;
 
@@ -77,11 +80,15 @@ public:
     WritePageGuard newPage();
     std::uint64_t getPageCount() const;
 
-    // Writes dirty resident pages. A dirty page must be unpinned to flush it.
-    // flushPage returns false if the page is absent. Call DiskManager::sync()
-    // after writeback for durability. Destruction does not flush the pool.
+    // Writes dirty resident pages to disk or transaction staging. A dirty page
+    // must be unpinned to flush it. flushPage returns false if the page is absent.
+    // Disk-backed writeback needs DiskManager::sync() for durability.
     bool flushPage(PageId pageId);
     void flushAll();
+
+    // Requires a transaction-backed pool and no live guards. Stages remaining
+    // dirty pages, transfers their images, and seals this pool against access.
+    WalTransaction prepareWal();
 
     // Counts requests and attempted DiskManager calls through this pool.
     Stats stats() const;
@@ -104,8 +111,10 @@ private:
     void touch(Frame& frame) noexcept;
     void writeIfDirty(const Frame& frame);
     void unpin(std::size_t index) noexcept;
+    void requireActive() const;
 
     DiskManager& disk_;
+    TransactionPages* transaction_ = nullptr;
     std::vector<Frame> frames_;
     std::vector<std::size_t> freeFrames_;
     std::unordered_map<PageId, std::size_t> resident_;

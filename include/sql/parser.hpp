@@ -47,7 +47,9 @@ struct Delete {
     Predicate where;
 };
 
-using Statement = std::variant<CreateTable, Insert, Select, Update, Delete>;
+enum class TransactionCommand { Begin, Commit, Rollback };
+
+using Statement = std::variant<CreateTable, Insert, Select, Update, Delete, TransactionCommand>;
 
 // Parses exactly one statement with an optional terminal semicolon.
 Statement parse(std::string_view input);

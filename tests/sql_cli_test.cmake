@@ -31,4 +31,27 @@ if(NOT status STREQUAL "1" OR NOT output STREQUAL "id\tname\n9\tO'Brien; Jr\nid\
     message(FATAL_ERROR "Unexpected reopen session (${status}): ${output}${errors}")
 endif()
 
+file(WRITE "${test_dir}/transactions.sql" [=[
+BEGIN;
+INSERT INTO users VALUES (11, 'discarded');
+ROLLBACK;
+BEGIN;
+UPDATE users SET id = 12 WHERE id = 9;
+COMMIT;
+BEGIN;
+DELETE FROM users WHERE id = 12;
+.exit
+]=])
+execute_process(COMMAND "${cli}" "${database}" 1 INPUT_FILE "${test_dir}/transactions.sql"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors)
+if(NOT status STREQUAL "0")
+    message(FATAL_ERROR "Transactions failed: ${output}${errors}")
+endif()
+file(WRITE "${test_dir}/verify.sql" "SELECT id FROM users WHERE id > 0;\n")
+execute_process(COMMAND "${cli}" "${database}" 1 INPUT_FILE "${test_dir}/verify.sql"
+    RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE errors)
+if(NOT status STREQUAL "0" OR NOT output STREQUAL "id\n12\n" OR EXISTS "${database}.wal")
+    message(FATAL_ERROR "Transaction restart failed: ${output}${errors}")
+endif()
+
 file(REMOVE_RECURSE "${test_dir}")

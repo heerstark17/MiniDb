@@ -3,6 +3,7 @@ build/
 *.a
 *.db
 *.wal
+*.wal.tmp
 /serialization_test
 /disk_manager_test
 /file_io

@@ -13,8 +13,11 @@ add_library(minidb STATIC
     src/catalog/catalog_table.cpp
     src/catalog/schema.cpp
     src/common/serialization.cpp
+    src/recovery/transaction_pages.cpp
+    src/recovery/wal.cpp
     src/sql/executor.cpp
     src/sql/parser.cpp
+    src/sql/session.cpp
     src/storage/b_plus_tree.cpp
     src/storage/buffer_pool_manager.cpp
     src/storage/disk_manager.cpp
@@ -55,8 +58,11 @@ foreach(test_name IN ITEMS
     slotted_page_test
     sql_executor_test
     sql_parser_test
+    sql_session_test
     table_heap_test
+    transaction_pages_test
     tuple_test
+    wal_test
 )
     add_executable(${test_name}
         tests/${test_name}.cpp

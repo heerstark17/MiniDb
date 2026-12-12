@@ -88,6 +88,10 @@ class Executor {
 public:
     Executor(Catalog& catalog, SelectAccess access) : catalog_(catalog), access_(access) {}
 
+    Result operator()(TransactionCommand) const {
+        throw std::logic_error("Transaction commands require a SQL session");
+    }
+
     Result operator()(const CreateTable& statement) const {
         catalog_.createTable(statement.table, Schema(statement.columns), statement.index);
         return std::size_t{0};

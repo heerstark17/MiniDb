@@ -10,7 +10,7 @@ cmake --build build/debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
-Run `build/debug/minidb_cli DATABASE [BUFFER_FRAMES]` for a terminal session or pipe in a script. The CLI accepts one statement per nonblank line, with an optional trailing semicolon. It opens catalog page 0 in databases it creates. EOF or `.exit` flushes the buffer pool and syncs the file. In a script, errors include a line number, processing continues, and the process returns a nonzero status if any statement failed.
+Run `build/debug/minidb_cli DATABASE [BUFFER_FRAMES]` for a terminal session or pipe in a script. The CLI accepts one statement per nonblank line, with an optional trailing semicolon. It opens catalog page 0 in databases it creates. Each statement outside an explicit transaction commits automatically. EOF and `.exit` discard any open transaction. In a script, errors include a line number, processing continues, and the process returns a nonzero status if any statement failed.
 
 ```sh
 demo_dir=$(mktemp -d)
@@ -61,7 +61,26 @@ The tokenizer reads words, punctuation, operators, and literals from the stateme
 
 For `SELECT`, equality on the indexed column does a B+ tree point lookup. An ordered comparison on that column converts to inclusive B+ tree bounds. The executor fetches rows by RID and preserves heap order. Other queries use the heap scan. The executor materializes rows and result sets in memory, and uses the catalog to maintain heap and index entries for writes.
 
-The engine has no transaction or crash recovery layer. A multi-row write can leave earlier rows changed if a later row fails. Updates keep the same RID and require room on that page. Use one writer per database file.
+## Transactions and restart
+
+The CLI and C++ `minidb::sql::Session` support one active transaction. Run this example on the demo database after reopening it.
+
+```sql
+BEGIN;
+UPDATE students SET score = 7.5 WHERE id = 10;
+SELECT score FROM students WHERE id = 10;
+ROLLBACK;
+SELECT score FROM students WHERE id = 10;
+BEGIN;
+UPDATE students SET score = 8.0 WHERE id = 10;
+COMMIT;
+```
+
+The two queries return 7.5 and 9.5. Reopening after the commit returns 8.0. A statement error aborts the entire active block, including earlier successful statements. Subsequent commands run in autocommit mode until another `BEGIN`. An error during commit stops the session. Reopen and check the outcome before retrying.
+
+A session stages changed pages in memory, including new allocations, catalog entries, and B+ tree splits. Commit syncs a redo log before applying database changes, then syncs the database and retires the log. Startup replays a published log before opening the catalog. A corrupt published log stops recovery. Memory use scales with the changed pages, and each writing transaction pays for a full checkpoint. Updates require space on the original page.
+
+Use one process and one session at a time, with exclusive access to a local database file and its reserved `.wal` and `.wal.tmp` sidecars. Use the direct database path and keep the files together. Recovery relies on atomic same-directory rename and reliable file and directory sync. The low-level `execute(Catalog&, ...)` API uses its caller's pool and has no automatic transaction boundary. See the [recovery design](docs/stage-9-transactions.md) for the failure model and WAL format.
 
 ## Benchmark
 

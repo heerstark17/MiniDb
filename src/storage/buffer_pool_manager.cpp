@@ -1,5 +1,7 @@
 #include "storage/buffer_pool_manager.hpp"
+#include "recovery/transaction_pages.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <limits>
 #include <stdexcept>
@@ -79,6 +81,14 @@ BufferPoolManager::BufferPoolManager(DiskManager& disk, std::size_t capacity)
     }
 }
 
+BufferPoolManager::BufferPoolManager(TransactionPages& transaction, std::size_t capacity)
+    : BufferPoolManager(transaction.disk_, capacity) {
+    transaction_ = &transaction;
+    requireActive();
+    if (transaction.attached_) throw std::logic_error("Transaction already has a buffer pool");
+    transaction.attached_ = true;
+}
+
 ReadPageGuard BufferPoolManager::fetchRead(PageId pageId) {
     return ReadPageGuard(*this, fetchFrame(pageId));
 }
@@ -88,7 +98,7 @@ WritePageGuard BufferPoolManager::fetchWrite(PageId pageId) {
 }
 
 WritePageGuard BufferPoolManager::newPage() {
-    const auto count = disk_.getPageCount();
+    const auto count = getPageCount();
     if (count > std::numeric_limits<PageId>::max()) {
         throw std::overflow_error("Page ID space exhausted");
     }
@@ -96,7 +106,8 @@ WritePageGuard BufferPoolManager::newPage() {
 }
 
 std::uint64_t BufferPoolManager::getPageCount() const {
-    return disk_.getPageCount();
+    requireActive();
+    return transaction_ ? transaction_->wal_.finalPageCount : disk_.getPageCount();
 }
 
 BufferPoolManager::Stats BufferPoolManager::stats() const {
@@ -104,6 +115,7 @@ BufferPoolManager::Stats BufferPoolManager::stats() const {
 }
 
 bool BufferPoolManager::flushPage(PageId pageId) {
+    requireActive();
     const auto found = resident_.find(pageId);
     if (found == resident_.end()) {
         return false;
@@ -115,6 +127,7 @@ bool BufferPoolManager::flushPage(PageId pageId) {
 }
 
 void BufferPoolManager::flushAll() {
+    requireActive();
     for (const auto& frame : frames_) {
         if (frame.dirty && frame.pins != 0) {
             throw std::logic_error("Cannot flush a pinned dirty page");
@@ -126,7 +139,19 @@ void BufferPoolManager::flushAll() {
     }
 }
 
+WalTransaction BufferPoolManager::prepareWal() {
+    requireActive();
+    if (!transaction_) throw std::logic_error("WAL requires a transaction-backed pool");
+    if (std::ranges::any_of(frames_, [](const Frame& frame) { return frame.pins != 0; })) {
+        throw std::logic_error("Cannot prepare WAL with pinned pages");
+    }
+    flushAll();
+    transaction_->sealed_ = true;
+    return std::move(transaction_->wal_);
+}
+
 std::size_t BufferPoolManager::fetchFrame(PageId pageId) {
+    requireActive();
     ++stats_.fetchRequests;
     const auto found = resident_.find(pageId);
     if (found != resident_.end()) {
@@ -141,7 +166,7 @@ std::size_t BufferPoolManager::fetchFrame(PageId pageId) {
     }
 
     ++stats_.misses;
-    if (pageId >= disk_.getPageCount()) {
+    if (pageId >= getPageCount()) {
         throw std::out_of_range("Page ID has not been allocated");
     }
     return loadFrame(pageId, false);
@@ -156,14 +181,19 @@ std::size_t BufferPoolManager::loadFrame(PageId pageId, bool allocate) {
     std::array<std::uint8_t, PAGE_SIZE> incoming{};
     try {
         if (!allocate) {
-            ++stats_.diskReads;
-            disk_.readPage(pageId, incoming.data());
+            const auto* staged = transaction_ ? transaction_->find(pageId) : nullptr;
+            if (staged) {
+                incoming = *staged;
+            } else {
+                ++stats_.diskReads;
+                disk_.readPage(pageId, incoming.data());
+            }
         }
         writeIfDirty(frame);
         if (allocate) {
-            ++stats_.diskAllocations;
-            // DiskManager appends at the previous page count.
-            if (disk_.allocatePage() != pageId) {
+            if (!transaction_) ++stats_.diskAllocations;
+            const auto allocated = transaction_ ? transaction_->allocate() : disk_.allocatePage();
+            if (allocated != pageId) {
                 throw std::logic_error("Unexpected allocation page ID");
             }
         }
@@ -205,8 +235,12 @@ void BufferPoolManager::writeIfDirty(const Frame& frame) {
         if (frame.pins != 0) {
             throw std::logic_error("Cannot flush a pinned dirty page");
         }
-        ++stats_.diskWrites;
-        disk_.writePage(*frame.pageId, frame.bytes.data());
+        if (transaction_) {
+            transaction_->write(*frame.pageId, frame.bytes);
+        } else {
+            ++stats_.diskWrites;
+            disk_.writePage(*frame.pageId, frame.bytes.data());
+        }
     }
 }
 
@@ -214,6 +248,12 @@ void BufferPoolManager::unpin(std::size_t index) noexcept {
     auto& frame = frames_[index];
     assert(frame.pins > 0);
     --frame.pins;
+}
+
+void BufferPoolManager::requireActive() const {
+    if (transaction_ && transaction_->sealed_) {
+        throw std::logic_error("Transaction page store is sealed");
+    }
 }
 
 } // namespace minidb
