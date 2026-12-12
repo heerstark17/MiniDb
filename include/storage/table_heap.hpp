@@ -2,14 +2,17 @@
 
 #include "storage/rid.hpp"
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
 
 namespace minidb {
 
-// A table stored in a DiskManager that must outlive the heap. Keep the root
-// page ID to reopen it. Writes require an explicit DiskManager::sync().
+class BufferPoolManager;
+
+// Keep the root page ID to reopen a table. The pool or disk must outlive the
+// heap. For durability, flush a cached heap's pool before DiskManager::sync().
 class TableHeap {
 public:
     struct Record {
@@ -17,6 +20,10 @@ public:
         std::vector<std::uint8_t> bytes;
     };
 
+    static TableHeap create(BufferPoolManager& pool);
+    static TableHeap open(BufferPoolManager& pool, PageId rootPageId);
+
+    // Uncached compatibility API for files accessed independently of a pool.
     static TableHeap create(DiskManager& disk);
     static TableHeap open(DiskManager& disk, PageId rootPageId);
 
@@ -36,11 +43,17 @@ public:
     std::vector<Record> scan() const;
 
 private:
-    TableHeap(DiskManager& disk, PageId rootPageId);
+    using Page = std::array<std::uint8_t, PAGE_SIZE>;
+
+    TableHeap(DiskManager* disk, BufferPoolManager* pool, PageId rootPageId);
     std::vector<PageId> readDirectory() const;
     void requireOwnedPage(PageId page) const;
+    void readPage(PageId pageId, Page& bytes) const;
+    void writePage(PageId pageId, const Page& bytes);
+    PageId allocatePage(const Page& bytes);
 
-    DiskManager& disk_;
+    DiskManager* disk_;
+    BufferPoolManager* pool_;
     PageId rootPageId_;
 };
 

@@ -15,6 +15,7 @@ struct RID {
     bool operator==(const RID&) const = default;
 };
 
+// Uncached lookup for files accessed independently of a buffer pool.
 // Loads the addressed page into pageBuffer and returns a view of the record.
 // Consume the view before mutating, reusing or destroying the buffer. The lookup throws
 // std::out_of_range if the page or slot is missing, or the slot is deleted.

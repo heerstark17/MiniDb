@@ -1,5 +1,6 @@
 #include "storage/table_heap.hpp"
 #include "common/serialization.hpp"
+#include "storage/buffer_pool_manager.hpp"
 #include "storage/slotted_page.hpp"
 
 #include <algorithm>
@@ -20,7 +21,7 @@ constexpr std::size_t DIRECTORY_OFFSET = 8;
 constexpr std::size_t PAGE_ID_BYTES = 4;
 constexpr std::size_t MAX_DATA_PAGES = (PAGE_SIZE - DIRECTORY_OFFSET) / PAGE_ID_BYTES;
 
-void writeDirectory(DiskManager& disk, PageId root, std::span<const PageId> directory) {
+Page encodeDirectory(std::span<const PageId> directory) {
     Page bytes{};
     std::ranges::copy(HEAP_SIGNATURE, bytes.begin());
     serializeUint16(HEAP_VERSION, bytes.data() + VERSION_OFFSET);
@@ -28,22 +29,34 @@ void writeDirectory(DiskManager& disk, PageId root, std::span<const PageId> dire
     for (std::size_t index = 0; index < directory.size(); ++index) {
         serializeUint32(directory[index], bytes.data() + DIRECTORY_OFFSET + index * PAGE_ID_BYTES);
     }
-    disk.writePage(root, bytes.data());
+    return bytes;
 }
 
 } // namespace
 
-TableHeap::TableHeap(DiskManager& disk, PageId rootPageId)
-    : disk_(disk), rootPageId_(rootPageId) {}
+TableHeap::TableHeap(DiskManager* disk, BufferPoolManager* pool, PageId rootPageId)
+    : disk_(disk), pool_(pool), rootPageId_(rootPageId) {}
+
+TableHeap TableHeap::create(BufferPoolManager& pool) {
+    TableHeap heap(nullptr, &pool, 0);
+    heap.rootPageId_ = heap.allocatePage(encodeDirectory({}));
+    return heap;
+}
+
+TableHeap TableHeap::open(BufferPoolManager& pool, PageId rootPageId) {
+    TableHeap heap(nullptr, &pool, rootPageId);
+    heap.readDirectory();
+    return heap;
+}
 
 TableHeap TableHeap::create(DiskManager& disk) {
-    const auto root = disk.allocatePage();
-    writeDirectory(disk, root, {});
-    return TableHeap(disk, root);
+    TableHeap heap(&disk, nullptr, 0);
+    heap.rootPageId_ = heap.allocatePage(encodeDirectory({}));
+    return heap;
 }
 
 TableHeap TableHeap::open(DiskManager& disk, PageId rootPageId) {
-    TableHeap heap(disk, rootPageId);
+    TableHeap heap(&disk, nullptr, rootPageId);
     heap.readDirectory();
     return heap;
 }
@@ -60,9 +73,9 @@ RID TableHeap::insert(std::span<const std::uint8_t> record) {
     Page bytes{};
     SlottedPage page(bytes);
     for (const auto pageId : directory) {
-        disk_.readPage(pageId, bytes.data());
+        readPage(pageId, bytes);
         if (const auto slot = page.insert(record)) {
-            disk_.writePage(pageId, bytes.data());
+            writePage(pageId, bytes);
             return {pageId, *slot};
         }
     }
@@ -73,41 +86,45 @@ RID TableHeap::insert(std::span<const std::uint8_t> record) {
     directory.reserve(directory.size() + 1);
     page.initialize();
     const auto slot = page.insert(record).value();
-    const auto pageId = disk_.allocatePage();
-    disk_.writePage(pageId, bytes.data());
+    const auto pageId = allocatePage(bytes);
+    if (pool_) {
+        // Write the initialized data page before publishing its ID in the root.
+        pool_->flushPage(pageId);
+    }
     directory.push_back(pageId);
-    writeDirectory(disk_, rootPageId_, directory);
+    writePage(rootPageId_, encodeDirectory(directory));
     return {pageId, slot};
 }
 
 std::vector<std::uint8_t> TableHeap::fetch(RID rid) const {
     requireOwnedPage(rid.pageId);
     Page bytes{};
-    const auto record = readRecord(disk_, rid, bytes);
+    readPage(rid.pageId, bytes);
+    const auto record = SlottedPage(bytes).getRecord(rid.slotIndex);
     return {record.begin(), record.end()};
 }
 
 bool TableHeap::erase(RID rid) {
     requireOwnedPage(rid.pageId);
     Page bytes{};
-    disk_.readPage(rid.pageId, bytes.data());
+    readPage(rid.pageId, bytes);
     SlottedPage page(bytes);
     if (!page.erase(rid.slotIndex)) {
         return false;
     }
-    disk_.writePage(rid.pageId, bytes.data());
+    writePage(rid.pageId, bytes);
     return true;
 }
 
 bool TableHeap::update(RID rid, std::span<const std::uint8_t> record) {
     requireOwnedPage(rid.pageId);
     Page bytes{};
-    disk_.readPage(rid.pageId, bytes.data());
+    readPage(rid.pageId, bytes);
     SlottedPage page(bytes);
     if (!page.update(rid.slotIndex, record)) {
         return false;
     }
-    disk_.writePage(rid.pageId, bytes.data());
+    writePage(rid.pageId, bytes);
     return true;
 }
 
@@ -117,7 +134,7 @@ std::vector<TableHeap::Record> TableHeap::scan() const {
     Page bytes{};
     const SlottedPage page(bytes);
     for (const auto pageId : directory) {
-        disk_.readPage(pageId, bytes.data());
+        readPage(pageId, bytes);
         const auto slotCount = page.getSlotCount();
         for (std::uint16_t slot = 0; slot < slotCount; ++slot) {
             if (page.isDeleted(slot)) {
@@ -139,7 +156,7 @@ void TableHeap::requireOwnedPage(PageId page) const {
 
 std::vector<PageId> TableHeap::readDirectory() const {
     Page bytes{};
-    disk_.readPage(rootPageId_, bytes.data());
+    readPage(rootPageId_, bytes);
     if (!std::equal(HEAP_SIGNATURE.begin(), HEAP_SIGNATURE.end(), bytes.begin())) {
         throw std::runtime_error("Invalid table heap signature");
     }
@@ -151,7 +168,7 @@ std::vector<PageId> TableHeap::readDirectory() const {
         throw std::runtime_error("Invalid table heap directory size");
     }
 
-    const auto allocated = disk_.getPageCount();
+    const auto allocated = pool_ ? pool_->getPageCount() : disk_->getPageCount();
     std::vector<PageId> directory;
     directory.reserve(count);
     auto previous = rootPageId_;
@@ -165,6 +182,35 @@ std::vector<PageId> TableHeap::readDirectory() const {
         previous = page;
     }
     return directory;
+}
+
+void TableHeap::readPage(PageId pageId, Page& bytes) const {
+    if (pool_) {
+        const auto page = pool_->fetchRead(pageId);
+        std::ranges::copy(page.bytes(), bytes.begin());
+    } else {
+        disk_->readPage(pageId, bytes.data());
+    }
+}
+
+void TableHeap::writePage(PageId pageId, const Page& bytes) {
+    if (pool_) {
+        auto page = pool_->fetchWrite(pageId);
+        std::ranges::copy(bytes, page.mutableBytes().begin());
+    } else {
+        disk_->writePage(pageId, bytes.data());
+    }
+}
+
+PageId TableHeap::allocatePage(const Page& bytes) {
+    if (pool_) {
+        auto page = pool_->newPage();
+        std::ranges::copy(bytes, page.mutableBytes().begin());
+        return page.pageId();
+    }
+    const auto pageId = disk_->allocatePage();
+    disk_->writePage(pageId, bytes.data());
+    return pageId;
 }
 
 } // namespace minidb

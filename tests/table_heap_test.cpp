@@ -1,5 +1,6 @@
 #include "storage/table_heap.hpp"
 #include "common/serialization.hpp"
+#include "storage/buffer_pool_manager.hpp"
 #include "storage/slotted_page.hpp"
 #include "storage/tuple.hpp"
 
@@ -154,8 +155,9 @@ void testScanAfterReopening() {
     RID deleted{}, live{}, foreign{}, empty{};
     {
         DiskManager disk(file.path());
-        auto first = TableHeap::create(disk);
-        auto second = TableHeap::create(disk);
+        BufferPoolManager pool(disk, 1);
+        auto first = TableHeap::create(pool);
+        auto second = TableHeap::create(pool);
         firstRoot = first.rootPageId();
         secondRoot = second.rootPageId();
         check(first.scan().empty(), "An empty heap scans as empty");
@@ -167,12 +169,14 @@ void testScanAfterReopening() {
         check(first.update(live, serializeTuple(updated, layout)), "Persist update in existing slot");
         empty = first.insert({});
         check(empty == RID{deleted.pageId, 1}, "Use the earlier page's remaining contiguous space");
+        pool.flushAll();
         disk.sync();
     }
     {
         DiskManager disk(file.path());
-        auto first = TableHeap::open(disk, firstRoot);
-        const auto second = TableHeap::open(disk, secondRoot);
+        BufferPoolManager pool(disk, 1);
+        auto first = TableHeap::open(pool, firstRoot);
+        const auto second = TableHeap::open(pool, secondRoot);
         const auto rows = first.scan();
         check(rows.size() == 2, "Scan both owned pages and skip deleted slots");
         check(rows[0].rid == empty && rows[0].bytes.empty(), "Scan preserves an empty record");
@@ -185,6 +189,37 @@ void testScanAfterReopening() {
         expectThrows<std::out_of_range>([&] { first.fetch(foreign); }, "Foreign RID worked after reopen");
         check(first.erase(live), "Erase a record after reopening");
         check(deserializeTuple(rows[1].bytes, layout) == updated, "Scan owns its bytes across later writes");
+        check(pool.stats().diskReads > 0 && pool.stats().diskWrites == 0, "Erase stays dirty in the pool");
+        pool.flushAll();
+        check(pool.stats().diskWrites == 1, "Flush writes the erased record's page");
+        disk.sync();
+    }
+}
+
+void testCachedFetchMetrics() {
+    TempFile file;
+    const std::array<std::uint8_t, 3> record{7, 8, 9};
+    PageId root{};
+    RID rid{};
+    {
+        DiskManager disk(file.path());
+        BufferPoolManager pool(disk, 2);
+        auto heap = TableHeap::create(pool);
+        root = heap.rootPageId();
+        rid = heap.insert(record);
+        pool.flushAll();
+        disk.sync();
+    }
+    {
+        DiskManager disk(file.path());
+        BufferPoolManager pool(disk, 2);
+        const auto heap = TableHeap::open(pool, root); // Loads the root.
+        for (int request = 0; request < 3; ++request) {
+            check(std::ranges::equal(heap.fetch(rid), record), "Cached fetch returns persisted data");
+        }
+        const auto stats = pool.stats();
+        check(stats.fetchRequests == 7 && stats.hits == 5 && stats.misses == 2 && stats.diskReads == 2,
+              "Open and three heap fetches should read only the root and data page once each");
     }
 }
 
@@ -229,6 +264,7 @@ int main() {
         testInvalidDirectories();
         testHeapCrud();
         testScanAfterReopening();
+        testCachedFetchMetrics();
         testDirectoryCapacity();
         std::cout << "All table heap tests passed\n";
         return EXIT_SUCCESS;

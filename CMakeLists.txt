@@ -10,6 +10,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Core database library
 add_library(minidb STATIC
     src/common/serialization.cpp
+    src/storage/buffer_pool_manager.cpp
     src/storage/disk_manager.cpp
     src/storage/rid.cpp
     src/storage/slotted_page.cpp
@@ -31,6 +32,7 @@ target_compile_definitions(minidb PRIVATE
 enable_testing()
 
 foreach(test_name IN ITEMS
+    buffer_pool_manager_test
     serialization_test
     disk_manager_test
     page_mutation_test
