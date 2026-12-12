@@ -1,0 +1,85 @@
+# MiniDB
+
+MiniDB is an educational, single-writer relational database in C++20. It uses 4 KiB pages, slotted-page heaps, an LRU buffer pool, a persistent catalog, and a B+ tree for unique integer keys. The SQL layer uses only the C++ standard library and the storage engine's existing POSIX platform calls.
+
+## Build and run
+
+```sh
+cmake -S . -B build/debug -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/debug
+ctest --test-dir build/debug --output-on-failure
+```
+
+Run `build/debug/minidb_cli DATABASE [BUFFER_FRAMES]` for a terminal session or pipe in a script. The CLI accepts one statement per nonblank line, with an optional trailing semicolon. It opens catalog page 0 in databases it creates. EOF or `.exit` flushes the buffer pool and syncs the file. In a script, errors include a line number, processing continues, and the process returns a nonzero status if any statement failed.
+
+```sh
+demo_dir=$(mktemp -d)
+build/debug/minidb_cli "$demo_dir/demo.db" <<'SQL'
+CREATE TABLE students (id INT32, name VARCHAR, score FLOAT32, UNIQUE INDEX students_id (id));
+CREATE TABLE rooms (name VARCHAR);
+INSERT INTO students VALUES (10, 'Mira', 8.5);
+INSERT INTO students VALUES (20, 'O''Brien', 9.0);
+INSERT INTO rooms VALUES ('Lab');
+UPDATE students SET score = 9.5 WHERE id = 10;
+DELETE FROM students WHERE id = 20;
+.exit
+SQL
+
+build/debug/minidb_cli "$demo_dir/demo.db" <<'SQL'
+SELECT name, score FROM students WHERE id >= 10;
+SELECT * FROM rooms;
+SQL
+```
+
+The second process prints tab-separated headers and rows.
+
+```text
+name    score
+Mira    9.5
+name
+Lab
+```
+
+## SQL subset
+
+```text
+CREATE TABLE table (column type [, column type ...] [, UNIQUE INDEX name (column)])
+INSERT INTO table VALUES (literal [, literal ...])
+SELECT (* | column [, column ...]) FROM table [WHERE predicate]
+UPDATE table SET column = literal WHERE predicate
+DELETE FROM table WHERE predicate
+```
+
+- Types are `INT32`, `VARCHAR`, and `FLOAT32`. An integer literal has digits and an optional sign. A floating-point literal includes a decimal point with digits on both sides, an exponent, or both. Literal types must match the column, so use `3.0` for a `FLOAT32` column.
+- Keywords are case-insensitive. Unquoted identifiers are case-sensitive ASCII names of up to 255 bytes, start with a letter or underscore, and allow digits after the first character.
+- Single quotes delimit strings. Write a quote within a string as `''`. Backslashes are literal. CLI output escapes tabs, line breaks, carriage returns, NUL bytes, and backslashes inside values.
+- A predicate compares one column to a literal with `=`, `!=`, `<>`, `<`, `<=`, `>`, or `>=`. `UPDATE` and `DELETE` require a predicate. The grammar has no joins, aggregates, `NULL`, `ORDER BY`, or standalone `CREATE INDEX`. Each table can declare one unique `INT32` index at creation.
+
+## How a query runs
+
+The tokenizer reads words, punctuation, operators, and literals from the statement text. A recursive-descent parser consumes those tokens to make a typed statement tree. The executor opens the named table and resolves column names to schema positions before evaluating predicates. A scan reads rows in heap page-and-slot order, applies the typed predicate, and copies the requested columns into the result.
+
+For `SELECT`, equality on the indexed column does a B+ tree point lookup. An ordered comparison on that column converts to inclusive B+ tree bounds. The executor fetches rows by RID and preserves heap order. Other queries use the heap scan. The executor materializes rows and result sets in memory, and uses the catalog to maintain heap and index entries for writes.
+
+The engine has no transaction or crash recovery layer. A multi-row write can leave earlier rows changed if a later row fails. Updates keep the same RID and require room on that page. Use one writer per database file.
+
+## Benchmark
+
+```sh
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
+cmake --build build/release --target sql_benchmark
+build/release/sql_benchmark
+```
+
+The benchmark stores 4,096 rows with 96-byte payloads, then replays 100 equality queries and 100 selective range queries with fresh 2-frame and 256-frame pools. Each configuration runs the same pre-parsed SQL statements and must return identical columns and rows. Timing covers execution and result materialization. A fetch is a logical buffer request and a page read is a DiskManager read, which the OS may still serve from its cache.
+
+On x86-64 with GCC 15.2.0 in Release mode, the workload returned 400 rows in every configuration. Wall times are medians of three runs.
+
+| Frames | Access path | Wall time | Buffer fetches | Buffer hits | Page reads |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 2 | Scan | 80.28 ms | 22,800 | 1 | 22,799 |
+| 2 | Index | 1.32 ms | 2,400 | 601 | 1,799 |
+| 256 | Scan | 74.41 ms | 22,800 | 22,688 | 112 |
+| 256 | Index | 0.70 ms | 2,400 | 2,304 | 96 |
+
+The larger pool cut scan page reads while leaving the scan's logical work unchanged. The index cut logical fetches for these selective queries. Times depend on the machine, the OS cache, and query selectivity.

@@ -13,6 +13,8 @@ add_library(minidb STATIC
     src/catalog/catalog_table.cpp
     src/catalog/schema.cpp
     src/common/serialization.cpp
+    src/sql/executor.cpp
+    src/sql/parser.cpp
     src/storage/b_plus_tree.cpp
     src/storage/buffer_pool_manager.cpp
     src/storage/disk_manager.cpp
@@ -32,6 +34,12 @@ target_compile_definitions(minidb PRIVATE
     _FILE_OFFSET_BITS=64
 )
 
+add_executable(minidb_cli src/sql/main.cpp)
+target_link_libraries(minidb_cli PRIVATE minidb)
+
+add_executable(sql_benchmark experiments/sql_benchmark.cpp)
+target_link_libraries(sql_benchmark PRIVATE minidb)
+
 # Enable testing
 enable_testing()
 
@@ -45,6 +53,8 @@ foreach(test_name IN ITEMS
     rid_test
     schema_test
     slotted_page_test
+    sql_executor_test
+    sql_parser_test
     table_heap_test
     tuple_test
 )
@@ -61,3 +71,8 @@ foreach(test_name IN ITEMS
         COMMAND ${test_name}
     )
 endforeach()
+
+add_test(NAME sql_cli_test
+    COMMAND ${CMAKE_COMMAND} -Dcli=$<TARGET_FILE:minidb_cli>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/sql_cli_test.cmake
+)
