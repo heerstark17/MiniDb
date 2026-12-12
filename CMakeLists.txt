@@ -9,6 +9,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Core database library
 add_library(minidb STATIC
+    src/catalog/catalog.cpp
+    src/catalog/catalog_table.cpp
+    src/catalog/schema.cpp
     src/common/serialization.cpp
     src/storage/b_plus_tree.cpp
     src/storage/buffer_pool_manager.cpp
@@ -35,10 +38,12 @@ enable_testing()
 foreach(test_name IN ITEMS
     b_plus_tree_test
     buffer_pool_manager_test
+    catalog_test
     serialization_test
     disk_manager_test
     page_mutation_test
     rid_test
+    schema_test
     slotted_page_test
     table_heap_test
     tuple_test
