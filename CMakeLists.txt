@@ -40,6 +40,10 @@ target_compile_definitions(minidb PRIVATE
 add_executable(minidb_cli src/sql/main.cpp)
 target_link_libraries(minidb_cli PRIVATE minidb)
 
+add_executable(minidb_web web/engine.cpp)
+target_link_libraries(minidb_web PRIVATE minidb)
+target_compile_options(minidb_web PRIVATE -Wall -Wextra -Wpedantic)
+
 add_executable(sql_benchmark experiments/sql_benchmark.cpp)
 target_link_libraries(sql_benchmark PRIVATE minidb)
 

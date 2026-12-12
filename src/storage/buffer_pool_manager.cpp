@@ -114,6 +114,14 @@ BufferPoolManager::Stats BufferPoolManager::stats() const {
     return stats_;
 }
 
+std::vector<BufferPoolManager::FrameInfo> BufferPoolManager::snapshot() const {
+    requireActive();
+    std::vector<FrameInfo> result;
+    result.reserve(frames_.size());
+    for (const auto& frame : frames_) result.push_back({frame.pageId, frame.dirty});
+    return result;
+}
+
 bool BufferPoolManager::flushPage(PageId pageId) {
     requireActive();
     const auto found = resident_.find(pageId);

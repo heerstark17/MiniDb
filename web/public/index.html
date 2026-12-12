@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MiniDB Studio</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/icons/database.svg">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <aside>
+    <a class="brand" href="#overview"><span class="logo"><i></i><i></i><i></i></span>MiniDB</a>
+    <nav id="nav"></nav>
+    <div id="tools"></div>
+    <div id="connection"></div>
+  </aside>
+  <button id="shade" aria-label="Hide navigation" data-action="menu"></button>
+  <div id="workspace">
+    <header id="bar"></header>
+    <main><p>Connecting to MiniDB…</p></main>
+  </div>
+  <dialog></dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>

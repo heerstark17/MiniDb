@@ -93,6 +93,12 @@ public:
     // Counts requests and attempted DiskManager calls through this pool.
     Stats stats() const;
 
+    struct FrameInfo {
+        std::optional<PageId> pageId;
+        bool dirty;
+    };
+    std::vector<FrameInfo> snapshot() const;
+
 private:
     friend class ReadPageGuard;
     friend class WritePageGuard;

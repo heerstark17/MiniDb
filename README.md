@@ -2,6 +2,31 @@
 
 MiniDB is an educational, single-writer relational database in C++20. It uses 4 KiB pages, slotted-page heaps, an LRU buffer pool, a persistent catalog, and a B+ tree for unique integer keys. The SQL layer uses only the C++ standard library and the storage engine's existing POSIX platform calls.
 
+## MiniDB Studio
+
+The local dashboard uses Node.js 20+, Express 5, and a persistent C++ worker. Install CMake, a C++20 compiler and Node.js with npm, then run these commands from the repository root.
+
+```sh
+npm ci
+npm start
+```
+
+Open [MiniDB Studio](http://127.0.0.1:3000/) in the browser on the same machine. Express serves the frontend and API on one loopback port. The [health endpoint](http://127.0.0.1:3000/api/health) reports engine connectivity. Open [dashboard state](http://127.0.0.1:3000/api/state) in the browser to inspect the catalog, counters, frame snapshot and recent queries as JSON.
+
+By default the server initializes `build/storefront.db` on first launch and records 40 read-only demo queries on startup. **Run workload** repeats these queries. Demo edits persist in that file. To open or create your own database without seeding it, stop the server and supply a path. For example, the following uses 32 frames on port 3100.
+
+```sh
+PORT=3100 MINIDB_FRAMES=32 npm start -- ./practice.db
+```
+
+- **SQL Editor** accepts one statement per run. Use Ctrl+Enter or Command+Enter. A tab owns its open transaction until commit, rollback, statement error or five minutes of inactivity. Finish an open transaction before reloading. A fresh page gets a new client ID. Use one server per file and close other MiniDB processes accessing that database first.
+- **Tables** can create a table, define an optional unique INT32 index, insert a row, or browse schema and data. The web bridge returns the first 10,000 result rows per statement. Use a predicate to narrow large results. The SQL input limit is 64 KiB.
+- **Overview** tracks successful statements since server startup. Hit rate is total hits divided by hits plus misses. Latency measures C++ session execution including transaction work, excluding response serialization and HTTP. The chart plots successful statements in query number order. History retains the latest 200 statements including errors, SQL text and literal values in server memory.
+- **Buffer Pool** shows the latest successful statement's frames before cleanup. Autocommit starts a new pool each time. Explicit transactions retain frames between statements. A miss can reload a staged page from memory. Disk reads count calls to DiskManager, which can be served by the OS cache. Refreshing the dashboard reads cached measurements.
+- **Storage** shows allocated database pages, including staged allocations during a transaction. The dashboard reads activity from its own session. It assumes one trusted local user.
+
+Run `npm test` to build the worker and run the Express integration test against a temporary database.
+
 ## Build and run
 
 ```sh

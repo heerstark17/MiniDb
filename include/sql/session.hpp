@@ -6,12 +6,22 @@
 
 namespace minidb::sql {
 
+struct StatementMetrics {
+    std::uint64_t hits = 0;
+    std::uint64_t misses = 0;
+    std::uint64_t diskReads = 0;
+    std::uint64_t pageCount = 0;
+    std::vector<BufferPoolManager::FrameInfo> frames;
+};
+
 // Requires exclusive access to the database and its WAL sidecars.
 // Destruction discards an active transaction.
 class Session {
 public:
     explicit Session(std::string path, std::size_t frames = 64);
-    Result execute(std::string_view input);
+    Result execute(std::string_view input, StatementMetrics* metrics = nullptr);
+    bool inTransaction() const { return active_.has_value(); }
+    std::vector<TableDefinition> listTables();
     bool requiresRecovery() const { return failed_; }
 
 private:
